@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>交互式元素周期表 · Interactive Periodic Table</title>
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部控制栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span>Pt</span>
+          <small>118</small>
+        </div>
+        <div class="brand-text">
+          <h1>元素周期表</h1>
+          <p>INTERACTIVE PERIODIC TABLE OF ELEMENTS</p>
+        </div>
+      </div>
+
+      <div class="controls">
+        <!-- 搜索框 -->
+        <div class="search-wrap">
+          <svg class="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            id="search-input"
+            type="text"
+            placeholder="搜索元素名称、符号、拼音或序数…"
+            autocomplete="off"
+            aria-label="搜索元素"
+          />
+          <kbd class="kbd-hint" id="search-kbd">/</kbd>
+          <button type="button" class="btn-clear-search" id="btn-clear-search" aria-label="清除搜索" hidden>×</button>
+        </div>
+
+        <!-- 温度物态模拟器 -->
+        <div class="temp-control" title="拖动调节温度，实时观察全表各元素的物态变化">
+          <div class="temp-header">
+            <span class="temp-label">物态温度</span>
+            <button type="button" class="temp-readout" id="temp-reset" title="点击恢复常温 (298 K / 25°C)">
+              <strong id="temp-k">298 K</strong>
+              <span id="temp-c">25°C</span>
+            </button>
+          </div>
+          <input
+            id="temp-slider"
+            type="range"
+            min="0"
+            max="6000"
+            step="1"
+            value="298"
+            aria-label="温度模拟（开尔文）"
+          />
+        </div>
+
+        <!-- 主题切换 -->
+        <button type="button" class="btn-icon" id="theme-toggle" aria-label="切换明暗主题" title="切换浅色 / 深色实验室模式">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 主周期表区域 -->
+    <main class="table-stage">
+      <div class="table-scroll">
+        <div class="periodic-grid" id="periodic-grid" role="grid" aria-label="元素周期表">
+          <!-- 动态由 app.js 渲染：族序、周期、鞍部图例面板、118个元素与镧系/锕系占位 -->
+        </div>
+      </div>
+    </main>
+
+    <!-- 底部极简说明栏 -->
+    <footer class="footer-bar">
+      <div class="footer-left">
+        <span class="phase-legend-item"><i class="phase-dot phase-solid"></i>固态</span>
+        <span class="phase-legend-item"><i class="phase-dot phase-liquid"></i>液态</span>
+        <span class="phase-legend-item"><i class="phase-dot phase-gas"></i>气态</span>
+        <span class="phase-legend-item"><i class="phase-dot phase-unknown"></i>未知</span>
+      </div>
+      <div class="footer-right">
+        <span>光标悬停元素展开二级菜单</span>
+        <span class="sep">·</span>
+        <span>点击元素可固定面板</span>
+        <span class="sep">·</span>
+        <span>方向键可切换浏览</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 动态跟随展开的二级菜单浮层 -->
+  <aside
+    id="element-popover"
+    class="popover"
+    role="dialog"
+    aria-modal="false"
+    aria-hidden="true"
+    data-side="right"
+  >
+    <div class="popover-arrow" id="popover-arrow" aria-hidden="true"></div>
+    <div class="popover-inner" id="popover-inner">
+      <!-- 动态注入二级菜单内容 -->
+    </div>
+  </aside>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
