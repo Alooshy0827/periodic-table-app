@@ -19,10 +19,10 @@ jobs:
         include:
           - os: macos-latest
             platform: mac
-            build_cmd: npm run build:mac
+            build_cmd: npm run build:mac -- --publish never
           - os: windows-latest
             platform: win
-            build_cmd: npm run build:win
+            build_cmd: npm run build:win -- --publish never
 
     steps:
       - name: Checkout repository
