@@ -1,5 +1,5 @@
 const path = require('path');
-const { app, BrowserWindow, Menu, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, shell } = require('electron');
 
 const isMac = process.platform === 'darwin';
 let mainWindow = null;
@@ -36,15 +36,15 @@ function createWindow() {
     height: 900,
     minWidth: 960,
     minHeight: 680,
-    title: '交互式元素周期表',
+    title: '元素周期表',
     icon: iconPath,
     show: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c1017' : '#f5f4ef',
+    backgroundColor: '#090d14',
     autoHideMenuBar: !isMac,
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset',
-          trafficLightPosition: { x: 18, y: 20 }
+          trafficLightPosition: { x: 18, y: 25 }
         }
       : {}),
     webPreferences: {

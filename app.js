@@ -1,1020 +1,721 @@
-(function () {
+(() => {
   'use strict';
 
-  const SHELL_NAMES = ['K', 'L', 'M', 'N', 'O', 'P', 'Q'];
-  const SHELL_MAX = [2, 8, 18, 32, 32, 18, 8];
-  const PHASE_LABEL_ZH = {
-    solid: '固态',
-    liquid: '液态',
-    gas: '气态',
-    unknown: '未知态'
-  };
-
-  // State
+  const { phaseAt, phaseLabels, shellNames } = PeriodicModel;
+  const model = PeriodicModel.create(ELEMENTS, CATEGORIES);
+  const root = document.documentElement;
+  const get = id => document.getElementById(id);
+  const all = selector => [...document.querySelectorAll(selector)];
+  const grid = get('periodic-grid');
+  const search = get('search-input');
+  const slider = get('temp-slider');
+  const inspector = get('inspector');
+  const detailScroll = document.querySelector('.detail-scroll');
+  const tiles = new Map();
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const atom = new AtomView(get('atom'), reduce);
   const state = {
-    tempK: 298,
-    searchQuery: '',
-    lockedCategory: null,
-    hoverCategory: null,
-    activeNumber: null,
-    pinnedNumber: null,
-    activeTab: 'overview',
-    theme: 'light'
+    el: model.byNumber.get(26), pinned: false, tab: 'overview', view: 'category',
+    temp: 298, category: null, phase: null, results: ELEMENTS, shell: null
   };
+  const metricRanges = { mass: [1, 294], electronegativity: [.7, 3.98] };
+  let hoverTimer, categoryTimer, copyTimer;
+  let previewCategory = null;
+  let copyStatus = '';
+  let queuedTemperature = 0;
+  const icon = id => `<svg aria-hidden="true"><use href="#i-${id}"/></svg>`;
+  const phaseMark = '<i class="mark" aria-hidden="true"></i>';
+  const unit = text => `<span class="unit">${text}</span>`;
+  const phaseName = el => phaseLabels[phaseAt(el, state.temp)];
+  const familyName = el => el.group ? `第 ${el.group} 族` : CATEGORIES[el.category].nameZh;
+  const catName = el => CATEGORIES[el.category].nameZh;
+  const tileLabel = el => `${el.number} 号，${el.nameZh} ${el.symbol}，${el.nameEn}，${catName(el)}，${phaseName(el)}，相对原子质量 ${el.mass}`;
+  const announced = text => { get('announcement').textContent = text; };
 
-  // Lookup maps
-  const elementByNumber = new Map(ELEMENTS.map(el => [el.number, el]));
-  const tileByNumber = new Map();
+  function buildTable() {
+    const frag = document.createDocumentFragment();
+    function add(tag, cls, row, col, content) {
+      const node = document.createElement(tag);
+      node.className = cls;
+      if (tag === 'button') node.type = 'button';
+      node.style.gridRow = row;
+      if (col) node.style.gridColumn = col;
+      node.innerHTML = content;
+      frag.append(node);
+      return node;
+    }
 
-  // DOM refs
-  const gridEl = document.getElementById('periodic-grid');
-  const tableScrollEl = document.querySelector('.table-scroll');
-  const popoverEl = document.getElementById('element-popover');
-  const popoverInnerEl = document.getElementById('popover-inner');
-  const popoverArrowEl = document.getElementById('popover-arrow');
-  const searchInput = document.getElementById('search-input');
-  const searchKbd = document.getElementById('search-kbd');
-  const btnClearSearch = document.getElementById('btn-clear-search');
-  const tempSlider = document.getElementById('temp-slider');
-  const tempKEl = document.getElementById('temp-k');
-  const tempCEl = document.getElementById('temp-c');
-  const tempResetBtn = document.getElementById('temp-reset');
-  const themeToggleBtn = document.getElementById('theme-toggle');
+    // Keep the group labels along the contour of the table, close to each column.
+    for (const {num} of GROUP_LABELS) {
+      const row = num === 1 || num === 18 ? 1 : num >= 3 && num <= 12 ? 4 : 2;
+      add('div', 'axis group', row, num + 1, String(num)).dataset.group = num;
+    }
+    for (let p = 1; p <= 7; p++) {
+      add('div', 'axis period', p + 1, 1, String(p)).dataset.period = p;
+    }
+    for (const [cat, row, name, range] of [['lanthanide',7,'镧系','57–71'], ['actinide',8,'锕系','89–103']]) {
+      const small = add('button', `placeholder cat-${cat}`, row, 4, `<b>${range}</b>${name}`);
+      const series = add('button', `series cat-${cat}`, row + 3, null, `${name}元素<span class="path"></span>`);
+      for (const node of [small, series]) {
+        node.dataset.cat = cat;
+        node.setAttribute('aria-label', `筛选${name}元素 ${range}`);
+      }
+    }
+    for (const el of ELEMENTS) {
+      const node = add('button', `el-tile cat-${el.category}`, el.row + 1, el.col + 1,
+        `<span class="el-top">${el.number}${phaseMark}</span>
+         <span class="el-symbol">${el.symbol}</span>
+         <span class="el-name">${el.nameZh}</span>`);
+      node.dataset.number = el.number;
+      node.style.setProperty('--delay', `${(el.col * 5 + el.row * 4)}ms`);
+      node.tabIndex = -1;
+      node.setAttribute('aria-pressed', 'false');
+      node.setAttribute('aria-controls', 'inspector');
+      tiles.set(el.number, node);
+      node.addEventListener('pointerenter', event => preview(event, el));
+      node.addEventListener('pointerleave', cancelHover);
+      node.addEventListener('pointermove', event => {
+        if (reduce.matches || event.pointerType === 'touch') return;
+        node.style.setProperty('--x', `${event.offsetX}px`);
+        node.style.setProperty('--y', `${event.offsetY}px`);
+      });
+      node.addEventListener('pointerdown', cancelHover);
+      node.addEventListener('focus', () => {
+        if (node.matches(':focus-visible') && !state.pinned && state.results.includes(el)) select(el, false);
+      });
+      node.addEventListener('click', () => {
+        if (!state.results.includes(el)) clearFilters();
+        select(el, state.el === el ? !state.pinned : true, true);
+      });
+    }
+    grid.append(frag);
+    function finishEffect(event) {
+      if (event.animationName === 'phase-flash') event.target.classList.remove('phase-change');
+      if (event.animationName === 'spectrum') event.target.classList.remove('spectrum');
+    }
+    grid.addEventListener('animationend', finishEffect);
+    grid.addEventListener('animationcancel', finishEffect);
+    grid.addEventListener('click', event => {
+      if (state.pinned && (event.target === grid || event.target.classList.contains('axis'))) select(state.el, false);
+    });
 
-  let hideTimer = null;
-  let switchTimer = null;
-  let saddleStatusEl = null;
-  let btnResetFilterEl = null;
-  const legendChipMap = new Map();
-
-  // =========================================================================
-  // Helpers
-  // =========================================================================
-
-  function stripTone(str) {
-    return (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    get('categories').innerHTML = Object.values(CATEGORIES).map(c => `
+      <button class="cat-${c.id}" type="button" data-cat="${c.id}" aria-label="筛选${c.nameZh}">
+        <i class="swatch" aria-hidden="true"></i>${c.nameZh.replace('系元素', '系')}
+      </button>`).join('');
+    for (const button of all('[data-cat]')) {
+      const category = button.dataset.cat;
+      button.addEventListener('pointerenter', e => {
+        if (e.pointerType === 'touch' || e.buttons) return;
+        clearTimeout(categoryTimer);
+        categoryTimer = setTimeout(() => {
+          previewCategory = category;
+          refreshHighlight();
+        }, 95);
+      });
+      button.addEventListener('pointerleave', cancelCategoryPreview);
+      button.addEventListener('click', () => {
+        cancelCategoryPreview();
+        state.category = state.category === category ? null : category;
+        filter();
+      });
+    }
+    get('phases').innerHTML = Object.entries(phaseLabels).map(([id,label]) => `
+      <button type="button" data-phase="${id}" aria-label="筛选${label}">${phaseMark}${label}<span class="phase-count"></span></button>`).join('');
+    for (const button of all('.phase-key button')) {
+      button.addEventListener('click', () => {
+        state.phase = button.dataset.phase === state.phase ? null : button.dataset.phase;
+        filter();
+      });
+    }
   }
 
-  function formatTempK(k) {
+  function cancelHover() { clearTimeout(hoverTimer); }
+
+  function preview(event, el) {
+    cancelHover();
+    if (state.pinned || event.pointerType === 'touch' || event.buttons || state.el === el) return;
+    // Skip cells crossed en route to the inspector. Never hide the last preview.
+    hoverTimer = setTimeout(() => {
+      if (!state.pinned && state.results.includes(el)) select(el, false);
+    }, 56);
+  }
+
+  function cancelCategoryPreview() {
+    clearTimeout(categoryTimer);
+    if (previewCategory) {
+      previewCategory = null;
+      refreshHighlight();
+    }
+  }
+
+  function select(el, pinned, deliberate = false) {
+    cancelHover();
+    const changed = state.el !== el;
+    if (changed) {
+      const last = tiles.get(state.el.number);
+      last.classList.remove('current', 'pinned');
+      last.tabIndex = -1;
+      last.removeAttribute('aria-current');
+      last.setAttribute('aria-pressed','false');
+      state.el = el;
+      state.shell = null;
+      resetCopy();
+    }
+    state.pinned = pinned;
+    const tile = tiles.get(el.number);
+    tile.classList.add('current');
+    tile.classList.toggle('pinned', pinned);
+    tile.setAttribute('aria-current', 'true');
+    tile.setAttribute('aria-pressed', String(pinned));
+    tile.tabIndex = 0;
+    const pin = get('pin');
+    pin.setAttribute('aria-pressed', String(pinned));
+    pin.setAttribute('aria-label', pinned ? '取消固定，恢复悬停预览' : '固定当前元素');
+    pin.querySelector('span').textContent = pinned ? '已固定' : '固定';
+
+    if (changed || !get('symbol').textContent) {
+      for (const group of all('.axis.group')) group.classList.toggle('marked', Number(group.dataset.group) === el.group);
+      for (const period of all('.axis.period')) period.classList.toggle('marked', Number(period.dataset.period) === el.period);
+      get('hero').className = `hero cat-${el.category}`;
+      get('symbol').textContent = el.symbol;
+      get('zh').textContent = el.nameZh;
+      get('en').textContent = el.nameEn;
+      get('pinyin').textContent = el.pinyin;
+      get('number').textContent = el.number;
+      get('category').textContent = catName(el);
+      get('mass').textContent = el.mass;
+      get('detail-title').innerHTML = `${el.nameZh}<span>${el.symbol}</span>`;
+      inspector.setAttribute('aria-label', `${el.nameZh} ${el.symbol} 的详细信息`);
+      get('atom').setAttribute('aria-label', `${el.nameZh}，各电子层 ${el.shells.join('、')}。拖动旋转立体示意图`);
+      updateAccent();
+      updatePhase();
+      if (state.view === 'phase') renderScale();
+      renderTab();
+    }
+    if (deliberate) {
+      announced(`${el.nameZh} ${el.symbol}，${pinned ? '已固定' : '已取消固定'}`);
+      if (!reduce.matches) {
+        tile.querySelector('.el-symbol').animate(
+          [{ transform: 'scale(.91)' }, { transform: 'scale(1.04)', offset: .56 }, { transform: 'none' }],
+          { duration: 290, easing: 'cubic-bezier(.2,.65,.24,1)' }
+        );
+        if (pinned) {
+          atom.pulse();
+          for (const other of model.family(el)) {
+            if (el !== other) tiles.get(other.number).classList.add('spectrum');
+          }
+        }
+      }
+    }
+    if (search.value) updateQueryUI();
+    updateContext();
+  }
+
+  function updateAccent() {
+    const accent = getComputedStyle(get('hero')).getPropertyValue('--cat').trim();
+    root.style.setProperty('--accent', accent);
+    atom.setElement(state.el, accent, root.dataset.theme === 'light');
+  }
+
+  function updatePhase() {
+    const phase = phaseAt(state.el, state.temp);
+    const label = get('phase');
+    label.dataset.phase = phase;
+    label.innerHTML = phaseMark + phaseLabels[phase];
+    label.setAttribute('aria-label', `${state.temp} K 下物态${phaseLabels[phase]}`);
+    if (state.view === 'phase') updatePhaseScale();
+  }
+
+  function updateContext() {
+    const node = get('context');
+    if (copyStatus) {
+      node.textContent = copyStatus;
+    } else if (state.pinned) {
+      node.innerHTML = `<b>已固定 ${state.el.nameZh}</b><span>·</span><kbd>Esc</kbd> 取消固定`;
+    } else if (state.tab === 'shells') {
+      node.textContent = '选择电子层，查看对应的电子';
+    } else if (state.tab === 'related') {
+      node.textContent = '点击元素跳转并固定';
+    } else {
+      node.innerHTML = '<span>悬停预览</span><span>·</span><span>点击固定</span><span>·</span><span>方向键切换</span>';
+    }
+  }
+
+  // Only the chosen panel is populated. Temperature updates never recreate it.
+  function renderTab() {
+    if (state.tab === 'overview') renderOverview(state.el);
+    if (state.tab === 'shells') renderShells(state.el);
+    if (state.tab === 'related') renderRelated(state.el);
+    detailScroll.scrollTop = 0;
+  }
+
+  function formatTemp(k) {
     if (k == null) return '—';
     const c = (k - 273.15).toFixed(k < 100 ? 1 : 0);
-    return `${c} °C <span class="metric-sub">(${k} K)</span>`;
+    return `${c} ${unit('°C')} <small class="kelvin">${k} K</small>`;
   }
 
-  function getPhaseAtTemp(el, tempK) {
-    if (tempK === 298 && el.phase) return el.phase;
-    if (el.boilK != null && tempK >= el.boilK) return 'gas';
-    if (el.meltK != null && tempK >= el.meltK) return 'liquid';
-    if (el.meltK != null && tempK < el.meltK) return 'solid';
-    if (el.boilK != null && tempK < el.boilK) return 'solid';
-    return 'unknown';
+  function renderOverview(el) {
+    get('detail-mass').textContent = el.mass;
+    get('neg').textContent = el.electronegativity?.toFixed(2) ?? '—';
+    get('melt').innerHTML = formatTemp(el.meltK);
+    get('boil').innerHTML = formatTemp(el.boilK);
+    get('density').innerHTML = el.density == null ? '—' : `${el.density} ${unit(el.densityUnit)}`;
+    get('position').textContent = `第 ${el.period} 周期 · ${familyName(el)}`;
+    get('discovery').textContent = el.year;
+    get('config').textContent = el.config;
+    get('shell-sequence').innerHTML = el.shells.map(count => `<b>${count}</b>`).join('<i></i>');
+    get('summary').textContent = el.summary;
   }
 
-  function getGroupText(el) {
-    if (el.category === 'lanthanide') return '镧系 (第3族副系)';
-    if (el.category === 'actinide') return '锕系 (第3族副系)';
-    const g = GROUP_LABELS[el.group - 1];
-    return g ? `第 ${g.num} 族 (${g.cas})` : '—';
-  }
-
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  // =========================================================================
-  // Build Periodic Table Grid
-  // =========================================================================
-
-  function buildGrid() {
-    const frag = document.createDocumentFragment();
-
-    // 1. Group Headers (row 1, cols 2..19)
-    GROUP_LABELS.forEach((g, idx) => {
-      const div = document.createElement('div');
-      div.className = 'group-label';
-      div.style.gridColumn = String(idx + 2);
-      div.style.gridRow = '1';
-      div.innerHTML = `<span class="g-num">${g.num}</span><span class="g-cas">${g.cas}</span>`;
-      frag.appendChild(div);
-    });
-
-    // 2. Period Labels (rows 2..8, col 1)
-    for (let p = 1; p <= 7; p++) {
-      const div = document.createElement('div');
-      div.className = 'period-label';
-      div.style.gridColumn = '1';
-      div.style.gridRow = String(p + 1);
-      div.textContent = String(p);
-      frag.appendChild(div);
-    }
-
-    // 3. Saddle Panel (Category Legend & Status)
-    const saddle = document.createElement('section');
-    saddle.className = 'saddle-panel';
-    saddle.setAttribute('aria-label', '元素分类筛选图例');
-
-    const legendButtonsHtml = Object.values(CATEGORIES).map(cat => `
-      <button type="button" class="legend-chip cat-${cat.id}" data-cat="${cat.id}" title="${escapeHtml(cat.desc)}">
-        <i class="swatch" aria-hidden="true"></i>
-        <span>${cat.nameZh}</span>
-      </button>
-    `).join('');
-
-    saddle.innerHTML = `
-      <div class="saddle-head">
-        <div class="saddle-title">
-          <span>元素分类筛选</span>
-          <span class="saddle-status" id="saddle-status">共 118 种元素 · 悬停图例高亮分类</span>
-        </div>
-        <button type="button" class="btn-reset-filter" id="btn-reset-filter" hidden>清除筛选</button>
-      </div>
-      <div class="legend-grid">${legendButtonsHtml}</div>
-      <div class="saddle-tip">
-        <span class="tip-pill"><i class="pulse-dot" aria-hidden="true"></i>光标移至任意元素，自动在其旁展开二级详情菜单</span>
-        <span>支持点击固定 · 切换电子层与同族视图</span>
-      </div>
-    `;
-    frag.appendChild(saddle);
-
-    // 4. Placeholder Tiles for 57-71 & 89-103 (row 7 col 4, row 8 col 4 in grid coords)
-    const phLan = document.createElement('button');
-    phLan.type = 'button';
-    phLan.className = 'el-placeholder cat-lanthanide';
-    phLan.style.gridColumn = '4';
-    phLan.style.gridRow = '7';
-    phLan.dataset.series = 'lanthanide';
-    phLan.innerHTML = `<span class="ph-range">57–71</span><span class="ph-label">镧系</span>`;
-    phLan.addEventListener('mouseenter', () => setHoverCategory('lanthanide'));
-    phLan.addEventListener('mouseleave', () => setHoverCategory(null));
-    phLan.addEventListener('click', () => toggleLockedCategory('lanthanide'));
-    frag.appendChild(phLan);
-
-    const phAct = document.createElement('button');
-    phAct.type = 'button';
-    phAct.className = 'el-placeholder cat-actinide';
-    phAct.style.gridColumn = '4';
-    phAct.style.gridRow = '8';
-    phAct.dataset.series = 'actinide';
-    phAct.innerHTML = `<span class="ph-range">89–103</span><span class="ph-label">锕系</span>`;
-    phAct.addEventListener('mouseenter', () => setHoverCategory('actinide'));
-    phAct.addEventListener('mouseleave', () => setHoverCategory(null));
-    phAct.addEventListener('click', () => toggleLockedCategory('actinide'));
-    frag.appendChild(phAct);
-
-    // 5. Series Labels beside f-block rows (grid rows 10 and 11)
-    const lanLabel = document.createElement('div');
-    lanLabel.className = 'series-label';
-    lanLabel.style.gridRow = '10';
-    lanLabel.innerHTML = `<span>镧系元素</span><span class="series-range">57–71</span>`;
-    lanLabel.addEventListener('mouseenter', () => setHoverCategory('lanthanide'));
-    lanLabel.addEventListener('mouseleave', () => setHoverCategory(null));
-    lanLabel.addEventListener('click', () => toggleLockedCategory('lanthanide'));
-    frag.appendChild(lanLabel);
-
-    const actLabel = document.createElement('div');
-    actLabel.className = 'series-label';
-    actLabel.style.gridRow = '11';
-    actLabel.innerHTML = `<span>锕系元素</span><span class="series-range">89–103</span>`;
-    actLabel.addEventListener('mouseenter', () => setHoverCategory('actinide'));
-    actLabel.addEventListener('mouseleave', () => setHoverCategory(null));
-    actLabel.addEventListener('click', () => toggleLockedCategory('actinide'));
-    frag.appendChild(actLabel);
-
-    // 6. All 118 Element Tiles
-    ELEMENTS.forEach(el => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `el-tile cat-${el.category}`;
-      btn.dataset.number = String(el.number);
-      btn.dataset.category = el.category;
-      btn.style.gridColumn = String(el.col + 1);
-      btn.style.gridRow = String(el.row + 1);
-      btn.setAttribute('aria-label', `${el.number}号元素 ${el.nameZh} ${el.nameEn} (${el.symbol})`);
-
-      const phase = getPhaseAtTemp(el, state.tempK);
-      btn.innerHTML = `
-        <div class="el-top">
-          <span class="el-num">${el.number}</span>
-          <i class="el-phase-dot" data-phase="${phase}" title="${PHASE_LABEL_ZH[phase]}"></i>
-        </div>
-        <div class="el-symbol">${el.symbol}</div>
-        <div class="el-bottom">
-          <span class="el-name-zh">${el.nameZh}</span>
-          <span class="el-mass">${el.mass}</span>
-        </div>
-      `;
-
-      // Hover opens secondary popover right beside this tile
-      btn.addEventListener('mouseenter', () => handleTileEnter(el, btn));
-      btn.addEventListener('mouseleave', () => handleTileLeave());
-      btn.addEventListener('focus', () => {
-        if (!state.pinnedNumber) {
-          openPopover(el, btn);
-        }
-      });
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        handleTileClick(el, btn);
-      });
-
-      tileByNumber.set(el.number, btn);
-      frag.appendChild(btn);
-    });
-
-    gridEl.appendChild(frag);
-
-    // Wire saddle controls
-    saddleStatusEl = document.getElementById('saddle-status');
-    btnResetFilterEl = document.getElementById('btn-reset-filter');
-
-    saddle.querySelectorAll('.legend-chip').forEach(chip => {
-      const catId = chip.dataset.cat;
-      legendChipMap.set(catId, chip);
-      chip.addEventListener('mouseenter', () => setHoverCategory(catId));
-      chip.addEventListener('mouseleave', () => setHoverCategory(null));
-      chip.addEventListener('click', () => toggleLockedCategory(catId));
-    });
-
-    btnResetFilterEl.addEventListener('click', () => {
-      state.lockedCategory = null;
-      state.searchQuery = '';
-      searchInput.value = '';
-      updateSearchUI();
-      applyFilters();
-    });
-  }
-
-  // =========================================================================
-  // Bohr Atom SVG Renderer
-  // =========================================================================
-
-  function renderBohrSvg(el, isLarge) {
-    const shells = el.shells;
-    const count = shells.length;
-    const cx = 50;
-    const cy = 50;
-    const minR = count > 5 ? 11 : 14;
-    const maxR = 44;
-    const step = count > 1 ? (maxR - minR) / (count - 1) : 0;
-
-    let ringsMarkup = '';
-    let electronsMarkup = '';
-
-    shells.forEach((eCount, idx) => {
-      const r = count === 1 ? 26 : (minR + idx * step);
-      ringsMarkup += `<circle class="bohr-ring" cx="${cx}" cy="${cy}" r="${r.toFixed(2)}" />`;
-
-      const dur = (12 + idx * 5.5).toFixed(1);
-      const dir = idx % 2 === 0 ? 'normal' : 'reverse';
-      const dotR = isLarge ? (count > 5 ? 1.75 : 2.1) : (count > 5 ? 1.55 : 1.9);
-
-      let dots = '';
-      for (let i = 0; i < eCount; i++) {
-        const angle = (2 * Math.PI * i) / eCount - Math.PI / 2;
-        const x = cx + r * Math.cos(angle);
-        const y = cy + r * Math.sin(angle);
-        dots += `<circle class="bohr-electron" cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${dotR}" />`;
-      }
-
-      electronsMarkup += `
-        <g class="bohr-orbit-group" style="--spin-dur:${dur}s; animation-direction:${dir};">
-          ${dots}
-        </g>
-      `;
-    });
-
-    const nucR = isLarge ? 7.2 : 6.4;
-    return `
-      <svg class="bohr-svg" viewBox="0 0 100 100" aria-label="${el.nameZh}原子电子层结构示意图">
-        ${ringsMarkup}
-        ${electronsMarkup}
-        <circle class="bohr-nucleus" cx="${cx}" cy="${cy}" r="${nucR}" />
-        <text x="${cx}" y="${cy + 2.3}" text-anchor="middle" fill="#fff" font-size="6.4" font-weight="700" font-family="Inter, sans-serif">${el.symbol}</text>
-      </svg>
-    `;
-  }
-
-  // =========================================================================
-  // Secondary Popover Rendering & Smart Positioning
-  // =========================================================================
-
-  function renderPopoverContent(el) {
-    const cat = CATEGORIES[el.category];
-    const phase = getPhaseAtTemp(el, state.tempK);
-    const isPinned = state.pinnedNumber === el.number;
-    const tempSuffix = state.tempK === 298 ? '常温' : `${state.tempK} K `;
-
-    // Update category color class on popover container
-    popoverEl.className = `popover cat-${el.category}` + (popoverEl.classList.contains('is-open') ? ' is-open' : '');
-
-    let bodyHtml = '';
-
-    if (state.activeTab === 'overview') {
-      const densityStr = el.density != null ? `${el.density} <span class="metric-sub">${el.densityUnit}</span>` : '—';
-      const enStr = el.electronegativity != null ? el.electronegativity.toFixed(2) : '—';
-
-      bodyHtml = `
-        <div class="overview-top">
-          <div class="metrics-grid">
-            <div class="metric-box">
-              <div class="metric-label">相对原子质量</div>
-              <div class="metric-value">${el.mass} <span class="metric-sub">u</span></div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-label">周期 / 族</div>
-              <div class="metric-value">第${el.period}周期 · ${el.group ? el.group + '族' : (el.category === 'lanthanide' ? '镧系' : '锕系')}</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-label">熔点</div>
-              <div class="metric-value">${formatTempK(el.meltK)}</div>
-            </div>
-            <div class="metric-box">
-              <div class="metric-label">沸点</div>
-              <div class="metric-value">${formatTempK(el.boilK)}</div>
-            </div>
-          </div>
-          <div class="bohr-mini-wrap" title="电子层分布: ${el.shells.join(' · ')}">
-            ${renderBohrSvg(el, false)}
-          </div>
-        </div>
-
-        <div class="metrics-row-3">
-          <div class="metric-box">
-            <div class="metric-label">电负性 (Pauling)</div>
-            <div class="metric-value">${enStr}</div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-label">密度</div>
-            <div class="metric-value">${densityStr}</div>
-          </div>
-          <div class="metric-box">
-            <div class="metric-label">发现年份</div>
-            <div class="metric-value">${el.year}</div>
-          </div>
-        </div>
-
-        <div class="config-strip">
-          <span class="cfg-label">电子排布</span>
-          <code>${escapeHtml(el.config)}</code>
-        </div>
-
-        <p class="pop-summary">${escapeHtml(el.summary)}</p>
-      `;
-    } else if (state.activeTab === 'shells') {
-      const barsHtml = el.shells.map((cnt, i) => {
-        const cap = SHELL_MAX[i] || 32;
-        const pct = Math.min(100, Math.round((cnt / cap) * 100));
-        return `
-          <div class="shell-row">
-            <span class="shell-name">${SHELL_NAMES[i]}层</span>
-            <div class="shell-track"><div class="shell-fill" style="width:${pct}%"></div></div>
-            <span class="shell-count">${cnt}/${cap}</span>
-          </div>
-        `;
+  function renderShells(el) {
+    const rings = el.shells.map((count,i) => {
+      const r = 25 + (i + 1) * (86 / el.shells.length);
+      const dots = Array.from({length: count}, (_, j) => {
+        const angle = (j / count) * 2 * Math.PI - Math.PI / 2 + i * .13;
+        return `<circle cx="${(r * Math.cos(angle)).toFixed(2)}" cy="${(r * Math.sin(angle)).toFixed(2)}" r="3.3"/>`;
       }).join('');
-
-      bodyHtml = `
-        <div class="shells-layout">
-          <div class="bohr-large-wrap">
-            ${renderBohrSvg(el, true)}
-          </div>
-          <div class="shells-bars">
-            ${barsHtml}
-          </div>
-        </div>
-        <div class="config-strip" style="margin-top:10px; margin-bottom:0;">
-          <span class="cfg-label">核外电子排布式</span>
-          <code>${escapeHtml(el.config)}</code>
-        </div>
-        <div class="shells-note">
-          <span>电子层数：<strong>${el.shells.length} 层</strong></span>
-          <span>最外层电子：<strong>${el.shells[el.shells.length - 1]} e⁻</strong></span>
-          <span>总电子数：<strong>${el.number}</strong></span>
-        </div>
-      `;
-    } else {
-      // Tab 3: Related & Same Group
-      const neighbors = [];
-      if (elementByNumber.has(el.number - 1)) neighbors.push(elementByNumber.get(el.number - 1));
-      neighbors.push(el);
-      if (elementByNumber.has(el.number + 1)) neighbors.push(elementByNumber.get(el.number + 1));
-
-      const sameGroup = el.group != null
-        ? ELEMENTS.filter(item => item.group === el.group)
-        : ELEMENTS.filter(item => item.category === el.category);
-
-      const makeChip = (item) => `
-        <button type="button" class="rel-chip cat-${item.category} ${item.number === el.number ? 'is-current' : ''}" data-jump="${item.number}">
-          <span class="rc-num">${item.number}</span>
-          <span class="rc-sym">${item.symbol}</span>
-          <span>${item.nameZh}</span>
-        </button>
-      `;
-
-      bodyHtml = `
-        <div class="related-section">
-          <div class="related-heading">相邻原子序数</div>
-          <div class="related-chips">${neighbors.map(makeChip).join('')}</div>
-        </div>
-        <div class="related-section">
-          <div class="related-heading">${getGroupText(el)} · 共 ${sameGroup.length} 种元素</div>
-          <div class="related-chips">${sameGroup.map(makeChip).join('')}</div>
-        </div>
-      `;
-    }
-
-    popoverInnerEl.innerHTML = `
-      <div class="pop-header">
-        <div class="pop-badge">
-          <span class="pop-badge-num">${el.number}</span>
-          <span class="pop-badge-sym">${el.symbol}</span>
-        </div>
-        <div class="pop-title-block">
-          <div class="pop-name-row">
-            <span class="pop-name-zh">${el.nameZh}</span>
-            <span class="pop-pinyin">${el.pinyin}</span>
-          </div>
-          <div class="pop-name-en">${el.nameEn} · 第 ${el.number} 号元素</div>
-          <div class="pop-pills">
-            <span class="pop-cat-pill">${cat.nameZh}</span>
-            <span class="pop-phase-pill">
-              <i class="phase-dot phase-${phase}"></i>
-              ${tempSuffix}${PHASE_LABEL_ZH[phase]}
-            </span>
-          </div>
-        </div>
-        <div class="pop-actions">
-          <button type="button" class="pop-btn-icon ${isPinned ? 'is-pinned' : ''}" data-action="pin" title="${isPinned ? '取消固定面板' : '固定此二级菜单'}">
-            <svg viewBox="0 0 24 24" fill="${isPinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 17v5"></path>
-              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
-            </svg>
-          </button>
-          <button type="button" class="pop-btn-icon" data-action="close" title="关闭 (Esc)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="pop-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected="${state.activeTab === 'overview'}" class="pop-tab ${state.activeTab === 'overview' ? 'is-active' : ''}" data-tab="overview">概览信息</button>
-        <button type="button" role="tab" aria-selected="${state.activeTab === 'shells'}" class="pop-tab ${state.activeTab === 'shells' ? 'is-active' : ''}" data-tab="shells">电子层结构</button>
-        <button type="button" role="tab" aria-selected="${state.activeTab === 'related'}" class="pop-tab ${state.activeTab === 'related' ? 'is-active' : ''}" data-tab="related">同族与邻近</button>
-      </div>
-
-      <div class="pop-body">
-        ${bodyHtml}
-      </div>
-
-      <div class="pop-footer">
-        <button type="button" class="btn-copy" data-action="copy">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-          </svg>
-          <span>复制元素摘要</span>
-        </button>
-        <span>${isPinned ? '已固定 · 点击空白处关闭' : '点击元素可固定此菜单'}</span>
-      </div>
-    `;
-  }
-
-  function positionPopover(tileEl) {
-    if (!tileEl) return;
-    const rawRect = tileEl.getBoundingClientRect();
-    // Use unscaled dimensions centered on the tile so hover scale(1.09) never causes horizontal jitter
-    const cx = (rawRect.left + rawRect.right) / 2;
-    const cy = (rawRect.top + rawRect.bottom) / 2;
-    const halfW = (tileEl.offsetWidth || rawRect.width) / 2;
-    const halfH = (tileEl.offsetHeight || rawRect.height) / 2;
-    const rect = {
-      left: cx - halfW,
-      right: cx + halfW,
-      top: cy - halfH,
-      bottom: cy + halfH,
-      width: halfW * 2,
-      height: halfH * 2
-    };
-
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const gap = 14;
-    const margin = 12;
-
-    // Measure popover size
-    const popW = popoverEl.offsetWidth || 376;
-    const popH = popoverEl.offsetHeight || 360;
-
-    const spaceRight = vw - rect.right - margin;
-    const spaceLeft = rect.left - margin;
-    const spaceBottom = vh - rect.bottom - margin;
-    const spaceTop = rect.top - margin;
-
-    let side = 'right';
-    let left = 0;
-    let top = 0;
-
-    if (spaceRight >= popW + gap) {
-      side = 'right';
-      left = rect.right + gap;
-    } else if (spaceLeft >= popW + gap) {
-      side = 'left';
-      left = rect.left - popW - gap;
-    } else if (spaceBottom >= popH + gap) {
-      side = 'bottom';
-      top = rect.bottom + gap;
-    } else if (spaceTop >= popH + gap) {
-      side = 'top';
-      top = rect.top - popH - gap;
-    } else {
-      side = spaceRight >= spaceLeft ? 'right' : 'left';
-      left = side === 'right'
-        ? Math.min(vw - popW - margin, rect.right + gap)
-        : Math.max(margin, rect.left - popW - gap);
-    }
-
-    if (side === 'right' || side === 'left') {
-      const idealTop = cy - popH * 0.34;
-      top = Math.max(margin, Math.min(vh - popH - margin, idealTop));
-
-      const arrowY = Math.max(22, Math.min(popH - 22, cy - top - 6));
-      popoverArrowEl.style.top = `${arrowY}px`;
-      popoverArrowEl.style.left = '';
-    } else {
-      const idealLeft = cx - popW / 2;
-      left = Math.max(margin, Math.min(vw - popW - margin, idealLeft));
-
-      const arrowX = Math.max(22, Math.min(popW - 22, cx - left - 6));
-      popoverArrowEl.style.left = `${arrowX}px`;
-      popoverArrowEl.style.top = '';
-    }
-
-    popoverEl.dataset.side = side;
-    popoverEl.style.left = `${Math.round(left)}px`;
-    popoverEl.style.top = `${Math.round(top)}px`;
-  }
-
-  function updateActiveTileClasses() {
-    tileByNumber.forEach((tile, num) => {
-      tile.classList.toggle('is-active', num === state.activeNumber);
-      tile.classList.toggle('is-pinned', num === state.pinnedNumber);
-    });
-  }
-
-  function openPopover(el, tileEl, preserveTab) {
-    clearTimeout(hideTimer);
-    clearTimeout(switchTimer);
-
-    const wasOpen = popoverEl.classList.contains('is-open');
-    const isSame = state.activeNumber === el.number && wasOpen;
-    if (!wasOpen && !preserveTab) {
-      state.activeTab = 'overview';
-    }
-    state.activeNumber = el.number;
-    renderPopoverContent(el);
-    updateActiveTileClasses();
-
-    popoverEl.setAttribute('aria-hidden', 'false');
-    positionPopover(tileEl);
-
-    if (!isSame) {
-      popoverEl.classList.add('is-open');
+      return `<g data-ring="${i}"><circle class="orbit" r="${r}"/>${dots}</g>`;
+    }).join('');
+    const max = Math.max(...el.shells);
+    const rows = el.shells.map((count, i) => `
+      <button class="shell-row" type="button" data-shell="${i}" aria-label="${shellNames[i]} 层，${count} 个电子" aria-pressed="false">
+        <span>${shellNames[i]} 层</span>
+        <span class="track"><i style="width:${count / max * 100}%"></i></span>
+        <b>${count}</b>
+      </button>`).join('');
+    get('shells').innerHTML = `
+      <svg class="diagram" role="img" viewBox="-118 -118 236 236" aria-label="${el.nameZh}的电子层分布，${el.shells.join('、')}">
+        ${rings}<circle class="center" r="18"/><text y="4">${el.symbol}</text>
+      </svg>
+      <span class="configuration">${el.config}</span>
+      <div class="shell-stats"><span>共 <b>${el.shells.length}</b> 层</span><span>电子总数 <b>${el.number}</b></span><span>最外层 <b>${el.shells.at(-1)}</b></span></div>
+      <div class="shell-rows">${rows}</div>`;
+    for (const row of all('.shell-row')) {
+      const i = Number(row.dataset.shell);
+      row.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showShell(i); });
+      row.addEventListener('pointerleave', () => showShell(state.shell));
+      row.addEventListener('click', () => {
+        state.shell = state.shell === i ? null : i;
+        for (const button of all('.shell-row')) button.setAttribute('aria-pressed', String(Number(button.dataset.shell) === state.shell));
+        showShell(state.shell);
+      });
     }
   }
 
-  function closePopover(force) {
-    if (state.pinnedNumber && !force) return;
-    clearTimeout(hideTimer);
-    clearTimeout(switchTimer);
-    state.activeNumber = null;
-    if (force) state.pinnedNumber = null;
-    popoverEl.classList.remove('is-open');
-    popoverEl.setAttribute('aria-hidden', 'true');
-    updateActiveTileClasses();
+  function showShell(index) {
+    get('shells').querySelector('.diagram').classList.toggle('focused', index != null);
+    for (const ring of all('[data-ring]')) ring.classList.toggle('lit', Number(ring.dataset.ring) === index);
+    atom.highlight(index);
   }
 
-  function scheduleHide() {
-    if (state.pinnedNumber) return;
-    clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      closePopover(false);
-    }, 170);
+  function renderRelated(el) {
+    const family = model.family(el);
+    const nearby = ELEMENTS.filter(other => Math.abs(other.number - el.number) <= 1);
+    const common = other => `type="button" data-jump="${other.number}" aria-current="${other === el}"`;
+    const cas = el.group ? ` · ${GROUP_LABELS[el.group - 1].cas}` : '';
+    get('related').innerHTML = `
+      <h3>相邻原子序数</h3>
+      <div class="neighbors">${nearby.map(other =>
+        `<button ${common(other)} class="cat-${other.category}"><strong>${other.symbol}</strong>${other.number} · ${other.nameZh}</button>`
+      ).join('')}</div>
+      <h3>${familyName(el)}${cas}</h3>
+      <div class="family">
+        <div class="family-row labels"><span>序数</span><span>符号</span><span>名称</span><span>相对质量</span></div>
+        ${family.map(other => `
+          <button ${common(other)} class="family-row cat-${other.category}">
+            <span>${other.number}</span><strong>${other.symbol}</strong><span>${other.nameZh}</span><span>${other.mass}</span>
+          </button>`).join('')}
+      </div>`;
   }
 
-  function handleTileEnter(el, tileEl) {
-    if (state.pinnedNumber) return; // Don't hijack pinned card on stray hover
-    clearTimeout(hideTimer);
-    clearTimeout(switchTimer);
-
-    // Short hover-intent delay prevents accidental popovers while sweeping across tiles
-    const delay = popoverEl.classList.contains('is-open') ? 75 : 110;
-    switchTimer = setTimeout(() => {
-      openPopover(el, tileEl, false);
-    }, delay);
-  }
-
-  function handleTileLeave() {
-    clearTimeout(switchTimer);
-    scheduleHide();
-  }
-
-  function handleTileClick(el, tileEl) {
-    if (state.pinnedNumber === el.number) {
-      closePopover(true);
-    } else {
-      state.pinnedNumber = el.number;
-      openPopover(el, tileEl);
-    }
-  }
-
-  function jumpToElement(num, shouldPin) {
-    const el = elementByNumber.get(num);
-    const tile = tileByNumber.get(num);
-    if (!el || !tile) return;
-
-    tile.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    tile.classList.remove('is-jumping');
-    void tile.offsetWidth;
-    tile.classList.add('is-jumping');
-
-    if (shouldPin) {
-      state.pinnedNumber = num;
-    }
-    openPopover(el, tile);
-  }
-
-  // Popover interaction delegation
-  popoverEl.addEventListener('mouseenter', () => {
-    clearTimeout(hideTimer);
-  });
-
-  popoverEl.addEventListener('mouseleave', () => {
-    scheduleHide();
-  });
-
-  popoverEl.addEventListener('click', (e) => {
-    e.stopPropagation();
-
-    const tabBtn = e.target.closest('[data-tab]');
-    if (tabBtn) {
-      state.activeTab = tabBtn.dataset.tab;
-      const el = elementByNumber.get(state.activeNumber);
-      const tile = tileByNumber.get(state.activeNumber);
-      if (el && tile) {
-        renderPopoverContent(el);
-        positionPopover(tile);
-      }
-      return;
-    }
-
-    const jumpBtn = e.target.closest('[data-jump]');
-    if (jumpBtn) {
-      const targetNum = Number(jumpBtn.dataset.jump);
-      jumpToElement(targetNum, Boolean(state.pinnedNumber));
-      return;
-    }
-
-    const actionBtn = e.target.closest('[data-action]');
-    if (!actionBtn) return;
-
-    const action = actionBtn.dataset.action;
-    if (action === 'close') {
-      closePopover(true);
-    } else if (action === 'pin') {
-      const el = elementByNumber.get(state.activeNumber);
-      const tile = tileByNumber.get(state.activeNumber);
-      if (!el) return;
-      state.pinnedNumber = state.pinnedNumber === el.number ? null : el.number;
-      renderPopoverContent(el);
-      updateActiveTileClasses();
-      positionPopover(tile);
-    } else if (action === 'copy') {
-      const el = elementByNumber.get(state.activeNumber);
-      if (!el) return;
-      const cat = CATEGORIES[el.category];
-      const text = `${el.number}. ${el.nameZh} (${el.pinyin}) ${el.nameEn} [${el.symbol}] | 分类: ${cat.nameZh} | 相对原子质量: ${el.mass} | 电子排布: ${el.config} | ${el.summary}`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => showCopiedFeedback(actionBtn)).catch(() => fallbackCopy(text, actionBtn));
-      } else {
-        fallbackCopy(text, actionBtn);
+  function chooseTab(tab, focus = false) {
+    if (state.tab === tab) return;
+    state.tab = tab;
+    state.shell = null;
+    atom.highlight(null);
+    const tabs = all('[role="tab"]');
+    for (const [i,button] of tabs.entries()) {
+      const selected = button.dataset.tab === tab;
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      get(button.dataset.tab).hidden = !selected;
+      if (selected) {
+        button.parentElement.style.setProperty('--active', i);
+        if (focus) button.focus({preventScroll:true});
       }
     }
-  });
-
-  function fallbackCopy(text, btn) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); showCopiedFeedback(btn); } catch (_) {}
-    document.body.removeChild(ta);
+    renderTab();
+    if (!reduce.matches) get(tab).animate([{opacity:.58}, {opacity:1}], {duration:180});
+    updateContext();
   }
 
-  function showCopiedFeedback(btn) {
-    btn.classList.add('is-copied');
-    const span = btn.querySelector('span');
-    if (span) span.textContent = '已复制到剪贴板';
-    setTimeout(() => {
-      btn.classList.remove('is-copied');
-      if (span) span.textContent = '复制元素摘要';
-    }, 1500);
+  function updateQueryUI() {
+    const active = Boolean(search.value);
+    get('search-key').hidden = active;
+    get('clear-search').hidden = !active;
+    get('match-count').hidden = !active;
+    const total = state.results.length;
+    const index = state.results.indexOf(state.el);
+    get('match-count').textContent = total ? (index >= 0 && total > 1 ? `${index + 1}/${total}` : `${total} 项`) : '无匹配';
   }
 
-  // Click outside closes pinned popover
-  document.addEventListener('click', (e) => {
-    if (!popoverEl.contains(e.target) && !e.target.closest('.el-tile')) {
-      if (state.pinnedNumber) {
-        closePopover(true);
-      }
+  function refreshHighlight() {
+    const visible = previewCategory ?
+      model.search(search.value).filter(el => el.category === previewCategory && (!state.phase || phaseAt(el, state.temp) === state.phase)) :
+      state.results;
+    const matches = new Set(visible);
+    for (const el of ELEMENTS) tiles.get(el.number).classList.toggle('dim', !matches.has(el));
+    for (const btn of all('[data-cat]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.cat === state.category));
+      if (btn.classList.contains('placeholder')) btn.classList.toggle('dim', !visible.some(el => el.category === btn.dataset.cat));
     }
-  });
-
-  // Reposition on scroll / resize
-  window.addEventListener('resize', () => {
-    if (state.activeNumber && popoverEl.classList.contains('is-open')) {
-      positionPopover(tileByNumber.get(state.activeNumber));
+    for (const btn of all('.phase-key button')) btn.setAttribute('aria-pressed', String(btn.dataset.phase === state.phase));
+    const filtered = Boolean(search.value.trim() || state.category || state.phase);
+    const message = get('filter-message');
+    message.hidden = !filtered && !previewCategory;
+    get('clear-filters').hidden = !filtered;
+    const category = CATEGORIES[previewCategory || state.category];
+    const tags = [category?.nameZh, phaseLabels[state.phase]].filter(Boolean);
+    if (!visible.length) tags.push('没有匹配的元素');
+    else {
+      tags.push(`${visible.length} 种元素`);
+      if (previewCategory) tags.push(category.desc);
     }
-  });
-
-  tableScrollEl.addEventListener('scroll', () => {
-    if (state.activeNumber && popoverEl.classList.contains('is-open')) {
-      positionPopover(tileByNumber.get(state.activeNumber));
-    }
-  }, { passive: true });
-
-  // =========================================================================
-  // Category Filter & Search
-  // =========================================================================
-
-  function setHoverCategory(catId) {
-    state.hoverCategory = catId;
-    applyFilters();
+    get('filter-status').textContent = tags.join('  ·  ');
+    updateQueryUI();
   }
 
-  function toggleLockedCategory(catId) {
-    state.lockedCategory = state.lockedCategory === catId ? null : catId;
-    applyFilters();
-  }
-
-  function matchesSearch(el, qRaw) {
-    if (!qRaw) return true;
-    const q = qRaw.trim().toLowerCase();
-    const qPlain = stripTone(q);
-    const cat = CATEGORIES[el.category];
-    return (
-      String(el.number) === q ||
-      el.symbol.toLowerCase().includes(q) ||
-      el.nameZh.includes(qRaw.trim()) ||
-      el.nameEn.toLowerCase().includes(q) ||
-      stripTone(el.pinyin).includes(qPlain) ||
-      cat.nameZh.includes(qRaw.trim()) ||
-      cat.nameEn.toLowerCase().includes(q)
+  function filter(preferFirst = false) {
+    cancelHover();
+    state.results = model.search(search.value).filter(el =>
+      (!state.category || el.category === state.category) &&
+      (!state.phase || phaseAt(el, state.temp) === state.phase)
     );
+    if (state.results.length && !state.pinned && (preferFirst || !state.results.includes(state.el))) {
+      select(state.results[0], false);
+    }
+    refreshHighlight();
   }
 
-  function applyFilters() {
-    const activeCat = state.hoverCategory || state.lockedCategory;
-    const q = state.searchQuery.trim();
-    let matchCount = 0;
-
-    ELEMENTS.forEach(el => {
-      const tile = tileByNumber.get(el.number);
-      const catOk = !activeCat || el.category === activeCat;
-      const searchOk = matchesSearch(el, q);
-      const visible = catOk && searchOk;
-
-      tile.classList.toggle('is-dimmed', !visible);
-      tile.classList.toggle('is-match', Boolean(q) && visible);
-      if (visible) matchCount++;
-    });
-
-    // Update legend chip states
-    legendChipMap.forEach((chip, catId) => {
-      const active = state.lockedCategory === catId;
-      chip.classList.toggle('is-active', active);
-      chip.setAttribute('aria-pressed', String(active));
-    });
-
-    // Update placeholders
-    document.querySelectorAll('.el-placeholder').forEach(ph => {
-      const series = ph.dataset.series;
-      ph.classList.toggle('is-active', activeCat === series);
-    });
-
-    // Update saddle status text
-    if (saddleStatusEl) {
-      if (q) {
-        saddleStatusEl.textContent = `搜索 “${q}” 匹配 ${matchCount} 种元素`;
-      } else if (activeCat) {
-        const c = CATEGORIES[activeCat];
-        saddleStatusEl.textContent = `${c.nameZh} (${matchCount} 种) · ${c.desc}`;
-      } else {
-        saddleStatusEl.textContent = '共 118 种元素 · 悬停图例高亮分类，点击锁定';
-      }
-    }
-
-    if (btnResetFilterEl) {
-      btnResetFilterEl.hidden = !(state.lockedCategory || q);
-    }
+  function clearFilters() {
+    search.value = '';
+    state.phase = state.category = null;
+    cancelCategoryPreview();
+    filter();
   }
 
-  function updateSearchUI() {
-    const hasVal = searchInput.value.length > 0;
-    searchKbd.hidden = hasVal;
-    btnClearSearch.hidden = !hasVal;
+  function updateTemperature() {
+    queuedTemperature = 0;
+    const temp = Number(slider.value);
+    state.temp = temp;
+    get('temp-k').textContent = `${temp} K`;
+    get('temp-c').textContent = `${Math.round(temp - 273.15)} °C`;
+    slider.setAttribute('aria-valuetext', `${temp} 开尔文，约 ${Math.round(temp - 273.15)} 摄氏度`);
+    const counts = { solid: 0, liquid: 0, gas: 0, unknown: 0 };
+    for (const el of ELEMENTS) {
+      const tile = tiles.get(el.number);
+      const phase = phaseAt(el, temp);
+      counts[phase]++;
+      if (tile.dataset.phase === phase) continue;
+      if (tile.dataset.phase && !reduce.matches) tile.classList.add('phase-change');
+      tile.dataset.phase = phase;
+      tile.firstElementChild.dataset.phase = phase;
+      tile.setAttribute('aria-label', tileLabel(el));
+    }
+    for (const [phase, count] of Object.entries(counts)) {
+      const button = document.querySelector(`.phase-key [data-phase="${phase}"]`);
+      button.querySelector('.phase-count').textContent = count;
+      button.setAttribute('aria-label', `筛选${phaseLabels[phase]}，${count} 种元素`);
+    }
+    if (state.phase) filter();
+    updatePhase();
   }
 
-  searchInput.addEventListener('input', () => {
-    state.searchQuery = searchInput.value;
-    updateSearchUI();
-    applyFilters();
-  });
+  function setTemperature(k) {
+    cancelAnimationFrame(queuedTemperature);
+    slider.value = k;
+    updateTemperature();
+  }
 
-  searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const firstMatch = ELEMENTS.find(el => matchesSearch(el, state.searchQuery));
-      if (firstMatch) {
-        jumpToElement(firstMatch.number, true);
-      }
-    } else if (e.key === 'Escape') {
-      searchInput.value = '';
-      state.searchQuery = '';
-      updateSearchUI();
-      applyFilters();
-      searchInput.blur();
+  function metricColor(ratio) {
+    const light = root.dataset.theme === 'light';
+    const [first, last] = state.view === 'mass' ?
+      (light ? ['#036f78','#892aa5'] : ['#60edda','#e19cff']) :
+      (light ? ['#0058be','#bd3905'] : ['#70bcff','#ff9354']);
+    return `color-mix(in oklab, ${first}, ${last} ${100 * ratio}%)`;
+  }
+
+  function updatePhaseScale() {
+    const key = get('phase-key');
+    if (!key) return;
+    const phase = phaseAt(state.el, state.temp);
+    key.dataset.phase = phase;
+    key.innerHTML = phaseMark + state.el.nameZh + ' · ' + phaseLabels[phase];
+    get('scale').style.setProperty('--now', `${state.temp/60}%`);
+  }
+
+  function renderPhaseScale(scale) {
+    const {meltK, boilK, phase} = state.el;
+    const known = phase !== 'unknown' && meltK != null && boilK != null && boilK >= meltK;
+    if (!known) {
+      scale.innerHTML = '<b id="phase-key"></b><span>没有完整的物态区间数据</span>';
+    } else {
+      // The slider uses whole kelvins. Choose the first step at or above a boundary.
+      const step = (label, k) => `<button type="button" data-temperature="${Math.ceil(k)}" ${k > 6000 ? 'disabled' : ''}>${label} <strong>${k} K</strong></button>`;
+      scale.innerHTML = `
+        <b id="phase-key"></b>
+        <span class="phase-band" aria-hidden="true" style="--melt:${meltK/60}%;--boil:${boilK/60}%"></span>
+        ${step('熔点',meltK)}${step('沸点',boilK)}`;
     }
-  });
+    updatePhaseScale();
+  }
 
-  btnClearSearch.addEventListener('click', () => {
-    searchInput.value = '';
-    state.searchQuery = '';
-    updateSearchUI();
-    applyFilters();
-    searchInput.focus();
-  });
-
-  // =========================================================================
-  // Temperature Phase Simulator
-  // =========================================================================
-
-  function updateTemperature(tempK) {
-    state.tempK = tempK;
-    tempSlider.value = String(tempK);
-    tempKEl.textContent = `${tempK} K`;
-    const c = Math.round(tempK - 273.15);
-    tempCEl.textContent = `${c}°C`;
-
-    ELEMENTS.forEach(el => {
-      const tile = tileByNumber.get(el.number);
-      const dot = tile.querySelector('.el-phase-dot');
-      if (!dot) return;
-      const phase = getPhaseAtTemp(el, tempK);
-      dot.dataset.phase = phase;
-      dot.title = `${tempK} K 时为${PHASE_LABEL_ZH[phase]}`;
-    });
-
-    if (state.activeNumber && popoverEl.classList.contains('is-open')) {
-      const el = elementByNumber.get(state.activeNumber);
-      if (el) renderPopoverContent(el);
+  function renderScale() {
+    const view = state.view;
+    get('categories').hidden = view !== 'category';
+    const scale = get('scale');
+    scale.hidden = view === 'category';
+    if (view === 'phase') {
+      renderPhaseScale(scale);
+    } else if (metricRanges[view]) {
+      const [min,max] = metricRanges[view];
+      const label = view === 'mass' ? '相对原子质量' : '电负性 · Pauling';
+      scale.innerHTML = `<b>${label}</b><span>${min}</span><i style="background:linear-gradient(90deg,${metricColor(0)},${metricColor(1)})"></i><span>${max}</span>`;
+      if (view !== 'mass') scale.append(' — 未知');
     }
   }
 
-  tempSlider.addEventListener('input', () => {
-    updateTemperature(Number(tempSlider.value));
-  });
-
-  tempResetBtn.addEventListener('click', () => {
-    updateTemperature(298);
-  });
-
-  // =========================================================================
-  // Theme Toggle
-  // =========================================================================
-
-  function setTheme(theme) {
-    state.theme = theme;
-    document.documentElement.setAttribute('data-theme', theme);
-    try { localStorage.setItem('pt-theme', theme); } catch (_) {}
+  function setView(view) {
+    const animate = view !== state.view && !reduce.matches;
+    state.view = view;
+    root.dataset.view = view;
+    for (const [i,btn] of all('.views button').entries()) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.view === view));
+      if (btn.dataset.view === view) btn.parentElement.style.setProperty('--active', i);
+    }
+    const range = metricRanges[view];
+    for (const el of ELEMENTS) {
+      const tile = tiles.get(el.number);
+      if (animate) tile.classList.add('spectrum');
+      const bottom = tile.lastElementChild;
+      bottom.classList.toggle('numeric', Boolean(range));
+      if (range) {
+        const value = view === 'mass' ? Number(el.mass.replace(/[()]/g, '')) : el.electronegativity;
+        const ratio = Math.max(0, Math.min(1, (value - range[0]) / (range[1] - range[0])));
+        tile.style.setProperty('--metric', value == null ? 'var(--unknown)' : metricColor(ratio));
+        bottom.textContent = view === 'mass' ? el.mass : value?.toFixed(2) ?? '—';
+      } else bottom.textContent = el.nameZh;
+    }
+    renderScale();
+    refreshHighlight();
   }
 
-  themeToggleBtn.addEventListener('click', () => {
-    setTheme(state.theme === 'light' ? 'dark' : 'light');
-  });
+  function updateTheme() {
+    const dark = root.dataset.theme === 'dark';
+    get('theme-icon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+    get('theme-toggle').setAttribute('aria-label', dark ? '切换浅色模式' : '切换深色模式');
+    if (get('symbol').textContent) updateAccent();
+    if (metricRanges[state.view]) setView(state.view);
+  }
 
-  // =========================================================================
-  // Keyboard Shortcuts & Navigation
-  // =========================================================================
+  function toggleTheme() {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('pt-theme', root.dataset.theme); } catch { /* Private browsing */ }
+    updateTheme();
+  }
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && document.activeElement !== searchInput) {
-      e.preventDefault();
-      searchInput.focus();
-      searchInput.select();
-      return;
-    }
+  function resetCopy() {
+    clearTimeout(copyTimer);
+    copyStatus = '';
+    get('copy').innerHTML = icon('copy');
+    get('copy').classList.remove('done');
+  }
 
-    if (e.key === 'Escape') {
-      if (popoverEl.classList.contains('is-open')) {
-        closePopover(true);
-      } else if (state.lockedCategory || state.searchQuery) {
-        state.lockedCategory = null;
-        state.searchQuery = '';
-        searchInput.value = '';
-        updateSearchUI();
-        applyFilters();
-      }
-      return;
-    }
-
-    if (document.activeElement === searchInput) return;
-
-    // Arrow key stepping when a popover is open or a tile is focused
-    if (['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
-      const focusedTile = document.activeElement && document.activeElement.classList.contains('el-tile')
-        ? Number(document.activeElement.dataset.number)
-        : null;
-      const curNum = state.activeNumber || focusedTile;
-      if (!curNum) return;
-
-      e.preventDefault();
-      const curEl = elementByNumber.get(curNum);
-      let targetNum = null;
-
-      if (e.key === 'ArrowRight') {
-        targetNum = Math.min(118, curNum + 1);
-      } else if (e.key === 'ArrowLeft') {
-        targetNum = Math.max(1, curNum - 1);
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const dir = e.key === 'ArrowDown' ? 1 : -1;
-        // Find element in same column on adjacent row
-        let r = curEl.row + dir;
-        while (r >= 1 && r <= 10) {
-          const found = ELEMENTS.find(x => x.row === r && x.col === curEl.col);
-          if (found) {
-            targetNum = found.number;
-            break;
-          }
-          r += dir;
-        }
-      }
-
-      if (targetNum && targetNum !== curNum) {
-        const nextTile = tileByNumber.get(targetNum);
-        if (nextTile) nextTile.focus({ preventScroll: true });
-        jumpToElement(targetNum, Boolean(state.pinnedNumber));
-      }
-    }
-  });
-
-  // =========================================================================
-  // Initialize
-  // =========================================================================
-
-  function init() {
+  async function copySummary() {
+    const el = state.el;
+    const text = `${el.number}. ${el.nameZh}（${el.pinyin}）${el.nameEn} [${el.symbol}]\n${catName(el)} · 第 ${el.period} 周期 · ${familyName(el)} · ${state.temp} K ${phaseName(el)}\n相对原子质量 ${el.mass} · 电子排布 ${el.config}\n${el.summary}`;
+    let ok = false;
     try {
-      const saved = localStorage.getItem('pt-theme');
-      if (saved === 'dark' || saved === 'light') {
-        setTheme(saved);
-      }
-    } catch (_) {}
-
-    if (window.desktopAPI && window.desktopAPI.isDesktop) {
-      document.body.classList.add('is-desktop-app');
-      if (window.desktopAPI.platform === 'darwin') {
-        document.body.classList.add('is-mac-desktop');
-      }
-      if (typeof window.desktopAPI.onAction === 'function') {
-        window.desktopAPI.onAction((action) => {
-          if (action === 'focus-search') {
-            searchInput.focus();
-            searchInput.select();
-          } else if (action === 'toggle-theme') {
-            setTheme(state.theme === 'light' ? 'dark' : 'light');
-          } else if (action === 'reset-all') {
-            state.lockedCategory = null;
-            state.searchQuery = '';
-            searchInput.value = '';
-            updateSearchUI();
-            updateTemperature(298);
-            applyFilters();
-            closePopover(true);
-          }
-        });
-      }
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      const field = document.createElement('textarea');
+      const previous = document.activeElement;
+      field.className = 'sr';
+      field.value = text;
+      document.body.appendChild(field);
+      field.select();
+      try { ok = document.execCommand('copy'); } catch { /* Show failure below. */ }
+      field.remove();
+      previous?.focus({preventScroll:true});
     }
-
-    buildGrid();
-    applyFilters();
+    if (state.el !== el) return;
+    resetCopy();
+    copyStatus = ok ? `已复制${el.nameZh}的摘要` : '无法复制，请检查剪贴板权限';
+    get('copy').innerHTML = icon(ok ? 'check' : 'copy');
+    get('copy').classList.toggle('done', ok);
+    announced(copyStatus);
+    updateContext();
+    copyTimer = setTimeout(() => { resetCopy(); updateContext(); }, 1800);
   }
 
-  init();
+  function navigate(el, pin, focusTile = false) {
+    if (!el) return;
+    select(el, pin, pin);
+    const button = tiles.get(el.number);
+    if (focusTile) button.focus({ preventScroll: true });
+    const scroll = document.querySelector('.table-scroll');
+    if (scroll.scrollWidth > scroll.clientWidth) {
+      const rect = button.getBoundingClientRect();
+      const viewport = scroll.getBoundingClientRect();
+      if (rect.left < viewport.left || rect.right > viewport.right) {
+        scroll.scrollBy({left: rect.left - viewport.left - viewport.width / 2 + rect.width / 2, behavior:reduce.matches ? 'auto' : 'smooth'});
+      }
+    }
+    updateQueryUI();
+  }
+
+  function focusSearch() { cancelHover(); search.focus(); search.select(); }
+  function resetAll() {
+    clearFilters();
+    setTemperature(298);
+    setView('category');
+    chooseTab('overview');
+    select(state.el, false);
+  }
+
+  function shortcuts(event) {
+    if (event.isComposing || event.defaultPrevented || event.altKey) return;
+    const key = event.key;
+    const cmd = event.ctrlKey || event.metaKey;
+    if ((cmd && key.toLowerCase() === 'f') || (key === '/' && event.target !== search)) {
+      event.preventDefault();
+      focusSearch();
+      return;
+    }
+    if (cmd) {
+      if (!window.desktopAPI && event.shiftKey && ['T','R'].includes(key.toUpperCase())) {
+        event.preventDefault();
+        if (key.toUpperCase() === 'T') toggleTheme(); else resetAll();
+      }
+      return;
+    }
+    if (key === 'Escape') {
+      if (event.target === search) {
+        search.value = '';
+        filter();
+        search.blur();
+      } else if (state.pinned) select(state.el, false, true);
+      else if (search.value || state.category || state.phase) clearFilters();
+      else chooseTab('overview', true);
+      return;
+    }
+    if (event.target === search) {
+      const list = state.results;
+      if (!list.length || !search.value.trim()) return;
+      const index = list.indexOf(state.el);
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        event.preventDefault();
+        const next = key === 'ArrowUp' ? (index <= 0 ? list.length - 1 : index - 1) : (index + 1) % list.length;
+        navigate(list[next], false);
+        announced(`${next + 1} / ${list.length}，${list[next].nameZh}`);
+      } else if (key === 'Enter') {
+        event.preventDefault();
+        navigate(list[Math.max(0,index)], true, true);
+      }
+      return;
+    }
+    if (event.code === 'Space' && event.target === document.body) {
+      event.preventDefault();
+      if (!event.repeat) select(state.el, !state.pinned, true);
+      return;
+    }
+    if (event.target === slider || !['ArrowRight','ArrowLeft','ArrowDown','ArrowUp','Home','End'].includes(key)) return;
+    if (event.target.matches('[role="tab"]')) {
+      const tabs = all('[role="tab"]');
+      const offset = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
+      if (offset || key === 'Home' || key === 'End') {
+        event.preventDefault();
+        const index = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 : (tabs.indexOf(event.target) + offset + tabs.length) % tabs.length;
+        chooseTab(tabs[index].dataset.tab, true);
+      }
+      return;
+    }
+    if (event.target.closest('.detail-scroll, .views, .phase-key, .legend')) return;
+    const choices = state.results;
+    if (!choices.length) return;
+    event.preventDefault();
+    const next = key === 'Home' ? choices[0] : key === 'End' ? choices.at(-1) : model.move(state.el, key, choices);
+    navigate(next, state.pinned, true);
+  }
+
+  function bind() {
+    for (const btn of all('.views button')) btn.addEventListener('click', () => setView(btn.dataset.view));
+    for (const btn of all('[role="tab"]')) btn.addEventListener('click', () => chooseTab(btn.dataset.tab));
+    get('structure-link').addEventListener('click', () => chooseTab('shells', true));
+    get('related').addEventListener('click', event => {
+      const btn = event.target.closest('[data-jump]');
+      if (!btn) return;
+      const el = model.byNumber.get(Number(btn.dataset.jump));
+      if (!state.results.includes(el)) clearFilters();
+      const fromFamily = btn.classList.contains('family-row');
+      const scrollTop = detailScroll.scrollTop;
+      navigate(el, true);
+      if (fromFamily) detailScroll.scrollTop = scrollTop;
+      get('related').querySelector(`${fromFamily ? '.family' : '.neighbors'} [aria-current="true"]`)?.focus({preventScroll:true});
+    });
+    get('pin').addEventListener('click', () => select(state.el, !state.pinned, true));
+    get('copy').addEventListener('click', copySummary);
+    get('theme-toggle').addEventListener('click', toggleTheme);
+    get('clear-filters').addEventListener('click', clearFilters);
+    search.addEventListener('input', event => {
+      if (!event.isComposing) filter(Boolean(search.value.trim()));
+    });
+    search.addEventListener('compositionend', () => filter(Boolean(search.value.trim())));
+    get('clear-search').addEventListener('click', () => { search.value = ''; filter(); search.focus(); });
+    get('temp-reset').addEventListener('click', () => setTemperature(298));
+    get('scale').addEventListener('click', event => {
+      const btn = event.target.closest('[data-temperature]');
+      if (btn && !btn.disabled) setTemperature(Number(btn.dataset.temperature));
+    });
+    // Coalesce continuous dragging. On a key step or pointer release, immediately
+    // commit the final value even when the next animation frame is delayed.
+    slider.addEventListener('input', () => {
+      if (!queuedTemperature) queuedTemperature = requestAnimationFrame(updateTemperature);
+    });
+    slider.addEventListener('change', () => {
+      if (queuedTemperature || state.temp !== Number(slider.value)) setTemperature(slider.value);
+    });
+    document.addEventListener('keydown', shortcuts);
+    window.addEventListener('blur', () => { cancelHover(); cancelCategoryPreview(); });
+    for (const [id, hint] of [['atom','拖动旋转原子，双击复位'], ['copy','复制元素摘要'], ['temp-reset','恢复常温 298 K']]) {
+      get(id).addEventListener('pointerenter', () => { if (!copyStatus) get('context').textContent = hint; });
+      get(id).addEventListener('pointerleave', updateContext);
+    }
+    get('motion').addEventListener('click', () => atom.toggle());
+    atom.onMotionChange = playing => {
+      get('motion').innerHTML = icon(playing ? 'pause' : 'play');
+      get('motion').setAttribute('aria-label', playing ? '暂停原子动画' : '播放原子动画');
+    };
+    atom.onMotionChange(atom.playing);
+    const compact = matchMedia('(max-width: 655px)');
+    const setPlaceholder = () => { search.placeholder = compact.matches ? '搜索元素' : '搜索名称、符号、拼音或序数'; };
+    compact.addEventListener('change', setPlaceholder);
+    setPlaceholder();
+    if (window.desktopAPI?.platform === 'darwin') get('search-key').textContent = '⌘ F';
+    window.desktopAPI?.onAction(action => {
+      if (action === 'focus-search') focusSearch();
+      else if (action === 'toggle-theme') toggleTheme();
+      else if (action === 'reset-all') resetAll();
+    });
+  }
+
+  buildTable();
+  bind();
+  updateTheme();
+  setTemperature(298);
+  select(state.el, false);
+  setView('category');
 })();

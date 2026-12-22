@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="shape" d="M512 100H360C263 100 212 108 162 159Q100 220 100 361V663C100 758 107 810 159 862S265 924 361 924H663C759 924 812 916 863 864S924 759 924 663V361C924 265 916 211 864 160S760 100 664 100Z"/>
+    <linearGradient id="enamel" x1=".17" y1="0" x2=".8" y2="1">
+      <stop stop-color="#306eae"/><stop offset=".26" stop-color="#132e5d"/><stop offset=".63" stop-color="#101c40"/><stop offset="1" stop-color="#121735"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".15" y1="0" x2=".83" y2="1">
+      <stop stop-color="#a3e3ff"/><stop offset=".27" stop-color="#4879bc"/><stop offset=".53" stop-color="#263557"/><stop offset=".81" stop-color="#2b2c6b"/><stop offset="1" stop-color="#5e63af"/>
+    </linearGradient>
+    <radialGradient id="haze" cx=".48" cy=".49" r=".6">
+      <stop stop-color="#64deff"/><stop offset=".35" stop-color="#009dff" stop-opacity=".55"/><stop offset=".65" stop-color="#2757f2" stop-opacity=".27"/><stop offset="1" stop-color="#356af0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="silver" x1=".28" x2=".82" y1=".1" y2=".92">
+      <stop stop-color="#fff"/><stop offset=".24" stop-color="#a6e9ff"/><stop offset=".46" stop-color="#56aeff"/><stop offset=".7" stop-color="#fff"/><stop offset="1" stop-color="#8fbfff"/>
+    </linearGradient>
+    <linearGradient id="blue" x1=".04" x2=".94" y1=".52" y2=".4">
+      <stop stop-color="#d7f9ff"/><stop offset=".3" stop-color="#93deff"/><stop offset=".6" stop-color="#41c2ff"/><stop offset="1" stop-color="#d4fdff"/>
+    </linearGradient>
+    <linearGradient id="lilac" x1=".13" x2=".98" y1="0" y2="1">
+      <stop stop-color="#c1dfff"/><stop offset=".22" stop-color="#f8ffff"/><stop offset=".47" stop-color="#adb6ff"/><stop offset=".7" stop-color="#9d85ff"/><stop offset=".91" stop-color="#d8caff"/><stop offset="1" stop-color="#8d93fc"/>
+    </linearGradient>
+    <radialGradient id="nucleus" cx=".48" cy=".51" r=".5" fx=".33" fy=".21">
+      <stop stop-color="#fff"/><stop offset=".24" stop-color="#defaff"/><stop offset=".56" stop-color="#69d8ff"/><stop offset=".84" stop-color="#407aff"/><stop offset=".95" stop-color="#7c99ff"/><stop offset="1" stop-color="#bddfff"/>
+    </radialGradient>
+    <radialGradient id="electron" cx=".45" cy=".45" r=".61" fx=".32" fy=".27">
+      <stop stop-color="#fff"/><stop offset=".43" stop-color="#f6feff"/><stop offset=".71" stop-color="#b8eaff"/><stop offset=".96" stop-color="#5997ec"/><stop offset="1" stop-color="#a1dfff"/>
+    </radialGradient>
+    <linearGradient id="shine" x1=".28" y1="0" x2=".5" y2="1">
+      <stop stop-color="white" stop-opacity=".65"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="blur" x="-.6" y="-.6" width="2.2" height="2.2"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="glow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="27"/></filter>
+    <filter id="tight" x="-.3" y="-.3" width="1.6" height="1.6"><feGaussianBlur stdDeviation="4"/></filter>
+    <g id="orbits" fill="none" stroke-width="29">
+      <ellipse transform="rotate(90)" rx="320" ry="134" stroke="url(#lilac)"/>
+      <ellipse transform="rotate(30)" rx="320" ry="134" stroke="url(#silver)"/>
+      <ellipse transform="rotate(-30)" rx="320" ry="134" stroke="url(#blue)"/>
+    </g>
+    <g id="glints" fill="none" stroke-width="4.5" stroke="white" stroke-opacity=".48">
+      <ellipse transform="rotate(90)" rx="330" ry="144"/>
+      <ellipse transform="rotate(30)" rx="330" ry="144"/>
+      <ellipse transform="rotate(-30)" rx="330" ry="144"/>
+    </g>
+    <g id="bead">
+      <circle r="52" fill="#4cceff" filter="url(#glow)"/>
+      <circle cy="4" r="39" fill="#092077" opacity=".58" filter="url(#tight)"/>
+      <circle r="38" fill="url(#electron)" stroke="#dbf9ff" stroke-width="2.5"/>
+    </g>
+  </defs>
+  <use xlink:href="#shape" transform="translate(0 15)" fill="#000a26" opacity=".42" filter="url(#blur)"/>
+  <use xlink:href="#shape" fill="url(#enamel)" stroke="url(#edge)" stroke-width="6"/>
+  <use xlink:href="#shape" fill="url(#haze)"/>
+  <path d="M136 355 Q135 141 349 137H686Q857 137 887 302Q739 235 508 271T136 355Z" fill="url(#shine)" opacity=".18" filter="url(#blur)"/>
+  <g transform="translate(512 512)">
+    <use xlink:href="#orbits" opacity=".77" filter="url(#blur)"/>
+    <use xlink:href="#orbits"/>
+    <use xlink:href="#glints"/>
+    <circle r="107" fill="#2ad5ff" filter="url(#glow)"/>
+    <circle r="88" fill="url(#nucleus)" stroke="#d4ffff" stroke-width="5"/>
+    <ellipse cx="-22" cy="-44" rx="51" ry="30" transform="rotate(-22)" fill="url(#shine)" opacity=".82"/>
+    <use xlink:href="#bead" transform="translate(-62 -284)"/>
+    <use xlink:href="#bead" transform="translate(277 88)"/>
+    <use xlink:href="#bead" transform="translate(-215 196)"/>
+  </g>
+</svg>
