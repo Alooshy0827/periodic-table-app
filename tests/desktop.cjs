@@ -115,15 +115,16 @@ async function checkInteraction() {
 }
 
 app.whenReady().then(async () => {
+  const offline = process.argv.includes('--offline');
   const win = new BrowserWindow({
     show: false, frame: false, width: 960, height: 680, enableLargerThanScreen: true,
     webPreferences: {
-      preload:path.resolve(__dirname,'../electron/preload.js'),
+      preload:offline ? undefined : path.resolve(__dirname,'../electron/preload.js'),
       backgroundThrottling:false, nodeIntegration:false, sandbox:true, contextIsolation:true
     }
   });
   const run = fn => win.webContents.executeJavaScript('('+fn.toString()+')()');
-  await win.loadFile(path.resolve(__dirname,'../index.html'));
+  await win.loadFile(path.resolve(__dirname, offline ? '../dist/PeriodicTable.html' : '../index.html'));
   for (const [w,h] of [[960,680],[1024,768],[1280,800],[1440,891]]) {
     win.setContentSize(w,h);
     await new Promise(done => setTimeout(done,120));
